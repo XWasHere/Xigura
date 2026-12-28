@@ -65,6 +65,21 @@ local runechat_remaining = 0
 
 -- >>>>> helpers <<<<<
 
+-- combine text with spaces if both strings contain content
+-- a - string
+-- b - string
+function maybe_join(a, b)
+	if a ~= "" and b ~= "" then
+		return a .. " " .. b
+	elseif a ~= "" then
+		return a
+	elseif b ~= "" then
+		return b
+	else
+		return ""
+	end
+end
+
 -- parse a raw message with the runechat custom formatting. custom formatting isn't done yet but that
 -- will happen here when it is.
 -- text - string
@@ -94,11 +109,7 @@ function parse_text(text, stop)
 
         -- add word if we reach an actual space
         if text:sub(pos, pos) == ' ' then
-            if current.text == "" then
-                current.text = word
-            else
-                current.text = current.text .. " " .. word
-            end
+			current.text = maybe_join(current.text, word)
 
             word = ""
 
@@ -117,9 +128,7 @@ function parse_text(text, stop)
     end
 
     -- add last word
-    if word ~= "" then
-        current.text = current.text .. " " .. word
-    end
+	current.text = maybe_join(current.text, word)
 
     -- add last line
     if current.text ~= "" then
@@ -158,7 +167,7 @@ end
 -- a tick has passed
 function events.tick()
     if runechat_message ~= "" then
-        if runechat_typer <= #runechat_message then
+        if runechat_typer < #runechat_message then
             runechat_typer = runechat_typer + 1
 
             local parse_result = parse_text(runechat_message, runechat_typer)
