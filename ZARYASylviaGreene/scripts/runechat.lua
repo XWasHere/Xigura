@@ -296,6 +296,14 @@ end
 
 -- determine message channels and relay them to other clients
 function events.chat_send_message(message)
+	if message:sub(1,1) == "/" then return end
+
+	local subtle = false
+	if message:sub(1,1) == "-" then
+		subtle = true
+		message = message:sub(2)
+	end
+
 	local prefix = ""
 	local channel = RUNECHAT_CHANNEL_LOCAL
 	for id, data in pairs(RUNECHAT_CHANNELS) do
@@ -311,6 +319,9 @@ function events.chat_send_message(message)
 
     -- erm
     pings.runechat_speak(channel, prefix, message:sub(#prefix + 1))
+
+	-- dont broadcast message if subtle
+	if subtle then return nil end
 
     return message
 end
