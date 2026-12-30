@@ -91,8 +91,8 @@ local RUNECHAT_CHANNELS = (function() -- i dont want these to pollute the global
 
 		-- (indicate whispering like in homestuck because im a big dumb loser)
 		local keepbold = comps[1].bold
-		table.insert(comps, 1,          { text = "(", bold = true, italic = true, color = "#808080" })
-		table.insert(comps, #comps + 1, { text = ")", bold = true, italic = true, color = "#808080" })
+		table.insert(comps, 1,          { text = "(", italic = true, color = "#808080" }) -- TODO: i wanted to make these bold but i need to make a thing to fix it and stop it from applying to everything else
+		table.insert(comps, #comps + 1, { text = ")", italic = true, color = "#808080" }) --       i tried un-bolding the next component so that applies to everything after it but that didnt work for some reason???
 		if not keepbold then comps[2].bold = false end -- dont always be bold thank you
 
 		return comps
@@ -122,9 +122,7 @@ local RUNECHAT_CHANNELS = (function() -- i dont want these to pollute the global
 					comps[i].color = "#b0b0b0"
 				end
 
-				local keepbold = comps[1].bold
-				table.insert(comps, 1, { text = "* ", bold = true, color = "#0065ff" })
-				if not keepbold then comps[2].bold = false end -- shamefully copied from whisper
+				table.insert(comps, 1, { text = "* ", color = "#0065ff" }) -- TODO: i want this to be bold too
 
 				return comps
 			end
@@ -220,16 +218,16 @@ function parse_text(text, stop)
 
     while pos <= stop do
         -- retry with new line if we run out of space
-        if line_chars >= CONF_RUNECHAT_LINE_WIDTH then
-            current.text = current.text .. "\n"
+        if line_chars >= CONF_RUNECHAT_LINE_WIDTH and current.text ~= "" then
+			current.text = current.text .. "\n"
 
-            table.insert(lines, current)
-            current = CONF_RUNECHAT_DEFAULT_TEXT()
-            line_chars = 0
+			table.insert(lines, current)
+			current = CONF_RUNECHAT_DEFAULT_TEXT()
+			line_chars = 0
 
-            pos = pos - 1
+			pos = pos - 1
 
-            goto loop_end
+			goto loop_end
         end
 
         -- add word if we reach an actual space
