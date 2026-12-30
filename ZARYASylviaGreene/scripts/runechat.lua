@@ -13,7 +13,7 @@
 local CONF_RUNECHAT_ANCHOR = models.model.root.RunechatAnchor
 
 -- the default text component used when processing formatting codes
-local function CONF_RUNECHAT_DEFAULT_TEXT() 
+local function CONF_RUNECHAT_DEFAULT_TEXT()
     return { text = "", color = "#288210" }
 end
 
@@ -37,9 +37,130 @@ local CONF_RUNECHAT_HOLD_DURATION = 100
 local RUNECHAT_CHANNEL_DEBUG   = 0
 local RUNECHAT_CHANNEL_LOCAL   = 1
 local RUNECHAT_CHANNEL_WHISPER = 2
-local RUNECHAT_CHANNEL_RADIO   = 3
-local RUNECHAT_CHANNEL_OOC     = 4
-local RUNECHAT_CHANNEL_LOOC    = 5
+local RUNECHAT_CHANNEL_EMOTE   = 3
+local RUNECHAT_CHANNEL_RADIO   = 4
+local RUNECHAT_CHANNEL_OOC     = 5
+local RUNECHAT_CHANNEL_LOOC    = 6
+
+-- map of runechat channel ids to channel info
+-- each channel structure is as follows:
+--   prefix - array[string]
+-- 	   each prefix is checked when a message is sent to determine if it is part of that channel
+--
+--   typer - bool
+--	   should this channel use the typer or should it appear instantly
+--   babble? - function(): sound
+--     play the typer sound
+--
+-- 	 raw_transform? - function(prefix, string): string
+-- 	   transformation applied to the raw message before it is processed by the parser
+-- 	 transform? - function(prefix, warray[component]): array[component]
+--     transformation applied to the components emitted by the parser after they have been processed by parse_transform
+local RUNECHAT_CHANNELS = (function() -- i dont want these to pollute the global namespace because they only exist to get used here....
+	                                  -- they have to be evaluated before the thing returns because functions are actually variable declarations... ashdkjfaaksjdhfakjsdf
+									  -- it would look bad and ruin the order i have for everything, which i dont like
+	-- speak
+	function babble_local()
+		return sounds:playSound("sounds.type", player:getPos(), 0.1, math.random() * 0.1 + 0.95)
+	end
+
+	-- speak but quiet
+	function babble_whisper()
+		local sound = babble_local()
+		sound:setVolume(sound:getVolume() * 0.4)
+		return sound
+	end
+
+	-- obfuscate whisper chat
+	function transform_whisper(prefix, comps)
+		-- lets not crash our avatar okay?
+		if #comps == 0 then return comps end
+
+		-- darken colors
+		for i = 1, #comps do
+			if comps[i].color ~= nil then
+				comps[i].color = "#" .. vectors.rgbToHex(vectors.hexToRGB(comps[i].color):add(0.25, 0.25, 0.25))
+			else
+				comps[i].color = "#909090"
+			end
+
+			if comps[i].italic == nil then
+				comps[i].italic = true
+			end
+		end
+
+		-- (indicate whispering like in homestuck because im a big dumb loser)
+		local keepbold = comps[1].bold
+		table.insert(comps, 1,          { text = "(", bold = true, italic = true, color = "#808080" })
+		table.insert(comps, #comps + 1, { text = ")", bold = true, italic = true, color = "#808080" })
+		if not keepbold then comps[2].bold = false end -- dont always be bold thank you
+
+		return comps
+	end
+
+	return {
+		[RUNECHAT_CHANNEL_DEBUG] = {
+			prefix = {},
+			typer = false
+		},
+		[RUNECHAT_CHANNEL_LOCAL] = {
+			prefix = { ">" },
+			typer = true,
+			babble = babble_local
+		},
+		[RUNECHAT_CHANNEL_WHISPER] = {
+			prefix = { "#" },
+			typer = true,
+			babble = babble_whisper,
+			transform = transform_whisper
+		},
+		[RUNECHAT_CHANNEL_EMOTE] = {
+			prefix = { "@" },
+			typer = false,
+			transform = function(prefix, comps)
+				for i = 1, #comps do
+					comps[i].color = "#b0b0b0"
+				end
+
+				local keepbold = comps[1].bold
+				table.insert(comps, 1, { text = "* ", bold = true, color = "#0065ff" })
+				if not keepbold then comps[2].bold = false end -- shamefully copied from whisper
+
+				return comps
+			end
+		},
+		[RUNECHAT_CHANNEL_RADIO] = {
+			prefix = { ";", ":" },
+			typer = true,
+			babble = babble_whisper,
+			transform = transform_whisper,
+			raw_transform = function(prefix, text)
+				-- erm. fix radio.
+				if prefix == ':' then
+					text = text:sub(2, #text)
+				end
+
+				return text
+			end
+		},
+		[RUNECHAT_CHANNEL_OOC] = {
+			prefix = { "[" },
+			typer = false,
+			raw_transform = function(prefix, it)
+				return "OOC: " .. it
+			end
+		},
+		[RUNECHAT_CHANNEL_LOOC] = {
+			prefix = { "(" },
+			typer = false,
+			raw_transform = function(prefix, it)
+				return "LOOC: " .. it
+			end
+		}
+	}
+end)()
+
+print(RUNECHAT_CHANNELS[1])
 
 -- the billboarded root part
 local RUNECHAT_ROOT = CONF_RUNECHAT_ANCHOR:newPart("Runechat Root")
@@ -63,6 +184,12 @@ local runechat_typer = 0
 -- how many ticks before the message disappears
 local runechat_remaining = 0
 
+-- the channel of the current message
+local runechat_channel = RUNECHAT_CHANNEL_DEBUG
+
+-- the prefix of the current message
+local runechat_prefix = ""
+
 -- >>>>> helpers <<<<<
 
 -- combine text with spaces if both strings contain content
@@ -85,9 +212,10 @@ end
 -- text - string
 -- stop - int
 --
--- returns an array of text components
+-- returns an array of runechat tags
 function parse_text(text, stop)
     local lines      = {}
+	local stack      = {}
     local current    = CONF_RUNECHAT_DEFAULT_TEXT()
     local word       = ""
     local line_chars = 0
@@ -145,21 +273,44 @@ end
 
 -- tells other clients to render a runechat message
 -- channel - runechat_channel
+-- prefix  - string
 -- message - string
-function pings.runechat_speak(channel, message)
-    runechat_message   = message
-    runechat_typer     = 0
-    runechat_remaining = CONF_RUNECHAT_HOLD_DURATION
+function pings.runechat_speak(channel, prefix, message)
+	if RUNECHAT_CHANNELS[channel].raw_transform ~= nil then
+		message = RUNECHAT_CHANNELS[channel].raw_transform(prefix, message)
+	end
 
+    runechat_message   = message
     runechat_remaining = CONF_RUNECHAT_HOLD_DURATION
+	runechat_channel   = channel
+	runechat_prefix    = prefix
+
+	if RUNECHAT_CHANNELS[channel].typer then
+		runechat_typer = 0
+	else
+		runechat_typer = #message - 1
+	end
 end
 
 -- >>>>> event handlers <<<<<
 
 -- determine message channels and relay them to other clients
 function events.chat_send_message(message)
+	local prefix = ""
+	local channel = RUNECHAT_CHANNEL_LOCAL
+	for id, data in pairs(RUNECHAT_CHANNELS) do
+		for i = 1, #data.prefix do
+			if #message > #data.prefix[i] and message:sub(1, #data.prefix[i]) == data.prefix[i] then
+				prefix = data.prefix[i]
+				channel = id
+				goto out
+			end
+		end
+	end
+	::out::
+
     -- erm
-    pings.runechat_speak(RUNECHAT_CHANNEL_LOCAL, message)
+    pings.runechat_speak(channel, prefix, message:sub(#prefix + 1))
 
     return message
 end
@@ -171,12 +322,17 @@ function events.tick()
             runechat_typer = runechat_typer + 1
 
             local parse_result = parse_text(runechat_message, runechat_typer)
+			if RUNECHAT_CHANNELS[runechat_channel].transform ~= nil then
+				parse_result.data = RUNECHAT_CHANNELS[runechat_channel].transform(runechat_prefix, parse_result.data)
+			end
 
             RUNECHAT_TEXT_TASK
                 :setPos(0, CONF_RUNECHAT_LINE_HEIGHT * (parse_result.lines - 1), 0)
                 :setText(toJson(parse_result.data))
 
-            sounds:playSound("sounds.type", player:getPos(), 0.1, math.random() * 0.3 + 0.8)
+			if RUNECHAT_CHANNELS[runechat_channel].babble ~= nil then
+				RUNECHAT_CHANNELS[runechat_channel].babble()
+			end
         else
             if runechat_remaining > 0 then
                 runechat_remaining = runechat_remaining - 1
@@ -184,6 +340,8 @@ function events.tick()
                 runechat_message   = ""
                 runechat_typer     = 0
                 runechat_remaining = 0
+				runechat_channel   = RUNECHAT_CHANNEL_DEBUG
+				runechat_prefix    = ""
 
                 RUNECHAT_TEXT_TASK:setText("")
             end
