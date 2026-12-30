@@ -160,35 +160,32 @@ local RUNECHAT_CHANNELS = (function() -- i dont want these to pollute the global
 	}
 end)()
 
-print(RUNECHAT_CHANNELS[1])
-
 -- the billboarded root part
 local RUNECHAT_ROOT = CONF_RUNECHAT_ANCHOR:newPart("Runechat Root")
     :setParentType("BILLBOARD")
 
--- the text task that renders the runechat text. will be replaced with a texture based bitmap font thing soone
-local RUNECHAT_TEXT_TASK = RUNECHAT_ROOT:newText("Runechat Text")
-    :setAlignment("CENTER")
-    :setWrap(true)
-    :setScale(CONF_RUNECHAT_TEXT_SCALE)
-    :setLight(15)
-
 -- >>>>> globals <<<<<
 
--- the current message
-local runechat_message = ""
-
--- how many characters into the current message is the typer
-local runechat_typer = 0
-
--- how many ticks before the message disappears
-local runechat_remaining = 0
-
--- the channel of the current message
-local runechat_channel = RUNECHAT_CHANNEL_DEBUG
-
--- the prefix of the current message
-local runechat_prefix = ""
+-- the list of active messages
+-- message structure:
+--   raw - string
+--     the raw message
+--   channel - int
+--     the current channel, key into the RUNECHAT_CHANNELS map
+--   prefix = string
+--     the prefix that was used for this message
+--
+--   typer - int
+--     how many characters have been typed
+--   hold - int
+--     how many ticks to hold it for
+--   
+--   task - texttask
+--     the text task used to render this message
+--   height - float
+--     the vertical distance from the runechat root
+--     used to determine where to position higher up messages
+local runechat_messages = {}
 
 -- >>>>> helpers <<<<<
 
@@ -280,16 +277,25 @@ function pings.runechat_speak(channel, prefix, message)
 		message = RUNECHAT_CHANNELS[channel].raw_transform(prefix, message)
 	end
 
-    runechat_message   = message
-    runechat_remaining = CONF_RUNECHAT_HOLD_DURATION
-	runechat_channel   = channel
-	runechat_prefix    = prefix
-
+	local typer
 	if RUNECHAT_CHANNELS[channel].typer then
-		runechat_typer = 0
+		typer = 0
 	else
-		runechat_typer = #message - 1
+		typer = #message - 1
 	end
+
+	table.insert(runechat_messages, 1, {
+		raw     = message,
+		channel = channel,
+		prefix  = prefix,
+		typer   = typer,
+		hold    = CONF_RUNECHAT_HOLD_DURATION,
+		task    = RUNECHAT_ROOT:newText("Runechat Text" .. math.random())
+					:setAlignment("CENTER")
+					:setWrap(true)
+					:setScale(CONF_RUNECHAT_TEXT_SCALE)
+					:setLight(15)
+	})
 end
 
 -- >>>>> event handlers <<<<<
@@ -328,35 +334,44 @@ end
 
 -- a tick has passed
 function events.tick()
-    if runechat_message ~= "" then
-        if runechat_typer < #runechat_message then
-            runechat_typer = runechat_typer + 1
+	local voffset = 0
 
-            local parse_result = parse_text(runechat_message, runechat_typer)
-			if RUNECHAT_CHANNELS[runechat_channel].transform ~= nil then
-				parse_result.data = RUNECHAT_CHANNELS[runechat_channel].transform(runechat_prefix, parse_result.data)
+	local index = 1
+	while index <= #runechat_messages do
+		local message = runechat_messages[index]
+
+		if message.typer < #message.raw then
+			message.typer = message.typer + 1
+
+			local parse_result = parse_text(message.raw, message.typer)
+			if RUNECHAT_CHANNELS[message.channel].transform ~= nil then
+				parse_result.data = RUNECHAT_CHANNELS[message.channel].transform(message.prefix, parse_result.data)
 			end
 
-            RUNECHAT_TEXT_TASK
-                :setPos(0, CONF_RUNECHAT_LINE_HEIGHT * (parse_result.lines - 1), 0)
-                :setText(toJson(parse_result.data))
+			message.height = CONF_RUNECHAT_LINE_HEIGHT * parse_result.lines
+			message.task:setText(toJson(parse_result.data))
 
-			if RUNECHAT_CHANNELS[runechat_channel].babble ~= nil then
-				RUNECHAT_CHANNELS[runechat_channel].babble()
+			if RUNECHAT_CHANNELS[message.channel].babble ~= nil then
+				RUNECHAT_CHANNELS[message.channel].babble()
 			end
-        else
-            if runechat_remaining > 0 then
-                runechat_remaining = runechat_remaining - 1
-            elseif runechat_remaining == 0 then
-                runechat_message   = ""
-                runechat_typer     = 0
-                runechat_remaining = 0
-				runechat_channel   = RUNECHAT_CHANNEL_DEBUG
-				runechat_prefix    = ""
+		else
+			if message.hold > 0 then
+				message.hold = message.hold - 1
 
-                RUNECHAT_TEXT_TASK:setText("")
-            end
-        end
-    end
+			else
+				table.remove(runechat_messages, index)
+				message.task:remove()
+
+				goto loopend
+			end
+		end
+
+		message.task:setPos(0, voffset + message.height - CONF_RUNECHAT_LINE_HEIGHT, 0)
+		voffset = voffset + message.height
+
+		index = index + 1
+
+		::loopend::
+	end
 end
 
