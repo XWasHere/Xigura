@@ -296,7 +296,7 @@ end
 
 -- determine message channels and relay them to other clients
 function events.chat_send_message(message)
-	if message:sub(1,1) == "/" then return end
+	if message:sub(1,1) == "/" then return message end
 
 	local subtle = false
 	if message:sub(1,1) == "-" then
