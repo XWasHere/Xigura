@@ -115,7 +115,7 @@ local RUNECHAT_CHANNELS = (function() -- i dont want these to pollute the global
 			transform = transform_whisper
 		},
 		[RUNECHAT_CHANNEL_EMOTE] = {
-			prefix = { "@" },
+			prefix = { "@", "*" },
 			typer = false,
 			transform = function(prefix, comps)
 				for i = 1, #comps do
