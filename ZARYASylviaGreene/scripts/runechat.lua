@@ -10,7 +10,7 @@
 -- >>>>> config <<<<<
 
 -- the group that the runechat text is centered at
-local CONF_RUNECHAT_ANCHOR = models.model.root.RunechatAnchor
+local CONF_RUNECHAT_ANCHOR = models.model.RunechatAnchor
 
 -- the default text component used when processing formatting codes
 local function CONF_RUNECHAT_DEFAULT_TEXT()
