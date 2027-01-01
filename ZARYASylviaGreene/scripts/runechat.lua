@@ -72,30 +72,31 @@ local RUNECHAT_CHANNELS = (function() -- i dont want these to pollute the global
 	end
 
 	-- obfuscate whisper chat
-	function transform_whisper(prefix, comps)
+	function transform_whisper(prefix, lines)
 		-- lets not crash our avatar okay?
-		if #comps == 0 then return comps end
+		if #lines == 0 then return lines end
 
 		-- darken colors
-		for i = 1, #comps do
-			if comps[i].color ~= nil then
-				comps[i].color = "#" .. vectors.rgbToHex(vectors.hexToRGB(comps[i].color):add(0.25, 0.25, 0.25))
-			else
-				comps[i].color = "#909090"
-			end
+		for i = 1, #lines do
+			local line = lines[i]
+			for j = 1, #line do
+				if line[j].color ~= nil then
+					line[j].color = "#" .. vectors.rgbToHex(vectors.hexToRGB(line[j].color):add(0.25, 0.25, 0.25))
+				else
+					line[j].color = "#909090"
+				end
 
-			if comps[i].italic == nil then
-				comps[i].italic = true
+				if line[j].italic == nil then
+					line[j].italic = true
+				end
 			end
 		end
 
 		-- (indicate whispering like in homestuck because im a big dumb loser)
-		local keepbold = comps[1].bold
-		table.insert(comps, 1,          { text = "(", italic = true, color = "#808080" }) -- TODO: i wanted to make these bold but i need to make a thing to fix it and stop it from applying to everything else
-		table.insert(comps, #comps + 1, { text = ")", italic = true, color = "#808080" }) --       i tried un-bolding the next component so that applies to everything after it but that didnt work for some reason???
-		if not keepbold then comps[2].bold = false end -- dont always be bold thank you
+		table.insert(lines[1],      1,                  { text = "(", italic = true, color = "#808080" }) 
+		table.insert(lines[#lines], #lines[#lines] + 1, { text = ")", italic = true, color = "#808080" })
 
-		return comps
+		return lines
 	end
 
 	return {
@@ -117,14 +118,16 @@ local RUNECHAT_CHANNELS = (function() -- i dont want these to pollute the global
 		[RUNECHAT_CHANNEL_EMOTE] = {
 			prefix = { "@", "*" },
 			typer = false,
-			transform = function(prefix, comps)
-				for i = 1, #comps do
-					comps[i].color = "#b0b0b0"
+			transform = function(prefix, lines)
+				for i = 1, #lines do
+					for j = 1, #lines[i] do
+						lines[i][j].color = "#b0b0b0"
+					end
+
+					table.insert(lines[i], 1, { text = "* ", color = "#0065ff" }) -- TODO: i want this to be bold too
 				end
 
-				table.insert(comps, 1, { text = "* ", color = "#0065ff" }) -- TODO: i want this to be bold too
-
-				return comps
+				return lines
 			end
 		},
 		[RUNECHAT_CHANNEL_RADIO] = {
@@ -183,85 +186,193 @@ local RUNECHAT_ROOT = CONF_RUNECHAT_ANCHOR:newPart("Runechat Root")
 --   height - float
 --     the vertical distance from the runechat root
 --     used to determine where to position higher up messages
+--
+--   parser - parser state
+--     the state of the parser
 local runechat_messages = {}
 
 -- >>>>> helpers <<<<<
 
--- combine text with spaces if both strings contain content
--- a - string
--- b - string
-function maybe_join(a, b)
-	if a ~= "" and b ~= "" then
-		return a .. " " .. b
-	elseif a ~= "" then
-		return a
-	elseif b ~= "" then
-		return b
+local function deep_copy(value)
+	if type(value) == "table" then
+		local copy = {}
+		for key, item in pairs(value) do
+			copy[deep_copy(key)] = deep_copy(item)
+		end
+		return copy
 	else
-		return ""
+		return value
 	end
+end
+
+-- sets up the parser state data structure
+-- text - string
+--
+-- returns a parser state data structure. just look at the thing :sobs:
+local function parse_init(text)
+	return {
+		-- the text currently being parsed
+		text = text,
+		-- the current position of the next character
+		pos = 1,
+		
+		-- the current word (for splitting lines)
+		current_word = {},
+		-- the width of the current word
+		current_word_width = 0,
+
+		-- completed lines
+		lines = {},
+		-- components in the current line
+		current_line = {},
+		-- the width of the current line
+		current_line_width = 0,
+	}
+end
+
+-- parse a formatting token
+-- text - string
+-- at   - int
+--
+-- returns one of two objects
+--   type = 0 | LITERAL
+--     value - string
+--   type = 1 | TAG
+--     value   - string | the name of the opening or closing tag
+--     pos     - int    | the new position of the reading cursor thing
+--     closing - bool   | is this a closing tag? (does it have a /)
+local function parse_token(text, at)
+	local pos = at
+
+	if text:sub(pos, pos) == "<" then
+		if pos + 1 <= #text and text:sub(pos + 1, pos + 1) == "<" then
+			return { type = 0, value = "<" }
+		end
+
+		local closing = false
+		if pos + 1 <= #text and text:sub(pos + 1, pos + 1) == "/" then
+			closing = true
+			pos = pos + 1
+		end
+
+		pos = pos + 1
+		local token = ""
+		while pos <= #text and text:sub(pos, pos) ~= ">" do
+			token = token .. text:sub(pos, pos)
+			pos = pos + 1
+		end
+
+		return { type = 1, value = token, pos = pos + 1, closing = closing }
+	else
+		return { type = 0, value = text:sub(at, at) }
+	end
+end
+
+local function parse_finalize(state)
+	-- add last space if needed
+	if state.current_word_width ~= 0 and #state.current_line ~= 0 then
+		table.insert(state.current_line, { text = " " })
+		state.current_line_width = state.current_line_width + 1
+	end
+
+    -- add last word
+	for i = 1, #state.current_word do
+		table.insert(state.current_line, state.current_word[i])
+	end
+	state.current_word = {}
+	state.current_line_width = state.current_line_width + state.current_word_width
+	state.current_word_width = 0
+
+    -- add last line
+    if state.current_line_width ~= 0 then
+        table.insert(state.lines, state.current_line)
+		state.current_line = {}
+		state.current_line_width = 0
+    end
+
+	return true
 end
 
 -- parse a raw message with the runechat custom formatting. custom formatting isn't done yet but that
 -- will happen here when it is.
--- text - string
--- stop - int
+-- state - the parser state
 --
--- returns an array of runechat tags
-function parse_text(text, stop)
-    local lines      = {}
-	local stack      = {}
-    local current    = CONF_RUNECHAT_DEFAULT_TEXT()
-    local word       = ""
-    local line_chars = 0
-    local pos        = 1
+-- returns a boolean indicating if the parser is done
+local function parse_next(state)
+	if state.pos > #state.text then
+		return parse_finalize(state)
+	end
 
-    while pos <= stop do
-        -- retry with new line if we run out of space
-        if line_chars >= CONF_RUNECHAT_LINE_WIDTH and current.text ~= "" then
-			current.text = current.text .. "\n"
+	-- retry with new line if we run out of space
+	if state.current_line_width >= CONF_RUNECHAT_LINE_WIDTH and state.current_word_width ~= 0 then
+		table.insert(state.current_line, { text = "\n" })
+		table.insert(state.lines, state.current_line)
+		state.current_line = {}
+		state.current_line_width = 0
 
-			table.insert(lines, current)
-			current = CONF_RUNECHAT_DEFAULT_TEXT()
-			line_chars = 0
+		state.pos = state.pos - 1
 
-			pos = pos - 1
+		goto parse_end
+	end
 
-			goto loop_end
-        end
+	-- add word if we reach an actual space
+	if state.text:sub(state.pos, state.pos) == ' ' then
+		if state.current_line_width ~= 0 then
+			table.insert(state.current_line, { text = " " })
+			state.current_line_width = state.current_line_width + 1
+		end
 
-        -- add word if we reach an actual space
-        if text:sub(pos, pos) == ' ' then
-			current.text = maybe_join(current.text, word)
+		for i = 1, #state.current_word do
+			table.insert(state.current_line, state.current_word[i])
+		end
 
-            word = ""
+		state.current_word = {}
+		state.current_line_width = state.current_line_width + state.current_word_width
+		state.current_word_width = 0
 
-            goto drop
-        end
+		goto parse_end
+	end
 
-        word = word .. text:sub(pos, pos)
+	-- create another scope to avoid goto errors
+	if true then
+		local next = parse_token(state.text, state.pos)
+		if next.type == 0 then
+			table.insert(state.current_word, { text = next.value })
+			state.current_word_width = state.current_word_width + 1
+		else
+			print("encountered formatting token", next)
+			state.pos = next.pos - 1
+		end
+	end
 
-        ::drop::
+	::parse_end::
+	state.pos = state.pos + 1
+	return false
+end
 
-        line_chars = line_chars + 1
+-- returns a list of lines of character components from the parser state
+-- state - parser state
+local function parse_get(state)
+	local result = deep_copy(state.lines)
+	if state.current_line_width ~= 0 then
+		table.insert(result, deep_copy(state.current_line))
+	end
 
-        ::loop_end::
+	if #result == 0 then result = {{}} end
 
-        pos = pos + 1
-    end
+	if state.current_word_width ~= 0 then
+		if state.current_line_width ~= 0 then
+			table.insert(result[#result], { text = " " })
+		end
 
-    -- add last word
-	current.text = maybe_join(current.text, word)
+		for i = 1, #state.current_word do
+			table.insert(result[#result], deep_copy(state.current_word[i]))
+		end
+	end
 
-    -- add last line
-    if current.text ~= "" then
-        table.insert(lines, current)
-    end
+	if #result[1] == 0 then result[1] = {{ text = "" }} end
 
-    return {
-        lines = #lines,
-        data  = lines
-    }
+	return result
 end
 
 -- >>>>> netcode <<<<<
@@ -292,7 +403,8 @@ function pings.runechat_speak(channel, prefix, message)
 					:setAlignment("CENTER")
 					:setWrap(true)
 					:setScale(CONF_RUNECHAT_TEXT_SCALE)
-					:setLight(15)
+					:setLight(15),
+		parser  = parse_init(message)
 	})
 end
 
@@ -337,20 +449,30 @@ function events.tick()
 	local index = 1
 	while index <= #runechat_messages do
 		local message = runechat_messages[index]
+		local channel = RUNECHAT_CHANNELS[message.channel]
 
-		if message.typer < #message.raw then
-			message.typer = message.typer + 1
-
-			local parse_result = parse_text(message.raw, message.typer)
-			if RUNECHAT_CHANNELS[message.channel].transform ~= nil then
-				parse_result.data = RUNECHAT_CHANNELS[message.channel].transform(message.prefix, parse_result.data)
+		if not message.finished then
+			if channel.typer then
+				message.finished = parse_next(message.parser)
+			else
+				local steps = 0
+				while steps < 500 do
+					steps = steps + 1
+					if parse_next(message.parser) then break end
+				end
+				message.finished = true
 			end
 
-			message.height = CONF_RUNECHAT_LINE_HEIGHT * parse_result.lines
-			message.task:setText(toJson(parse_result.data))
+			local result = parse_get(message.parser)
+			if channel.transform ~= nil then
+				result = channel.transform(message.prefix, result)
+			end
 
-			if RUNECHAT_CHANNELS[message.channel].babble ~= nil then
-				RUNECHAT_CHANNELS[message.channel].babble()
+			message.height = CONF_RUNECHAT_LINE_HEIGHT * (#result)
+			message.task:setText(toJson(result))
+
+			if channel.babble ~= nil then
+				channel.babble()
 			end
 		else
 			if message.hold > 0 then
