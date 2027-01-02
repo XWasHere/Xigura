@@ -107,13 +107,15 @@ local RUNECHAT_CHANNELS = (function() -- i dont want these to pollute the global
 		[RUNECHAT_CHANNEL_LOCAL] = {
 			prefix = { ">" },
 			typer = true,
-			babble = babble_local
+			babble = babble_local,
+			raw_transform = function(prefix, text) return "<charspeak>" .. text .. "</charspeak>" end
 		},
 		[RUNECHAT_CHANNEL_WHISPER] = {
 			prefix = { "#" },
 			typer = true,
 			babble = babble_whisper,
-			transform = transform_whisper
+			transform = transform_whisper,
+			raw_transform = function(prefix, text) return "<charspeak>" .. text .. "</charspeak>" end
 		},
 		[RUNECHAT_CHANNEL_EMOTE] = {
 			prefix = { "@", "*" },
@@ -141,25 +143,66 @@ local RUNECHAT_CHANNELS = (function() -- i dont want these to pollute the global
 					text = text:sub(2, #text)
 				end
 
-				return text
+				return "<charspeak>" .. text .. "</charspeak>"
 			end
 		},
 		[RUNECHAT_CHANNEL_OOC] = {
 			prefix = { "[" },
 			typer = false,
 			raw_transform = function(prefix, it)
-				return "OOC: " .. it
+				return "<ooc>OOC: " .. it .. "</ooc>"
 			end
 		},
 		[RUNECHAT_CHANNEL_LOOC] = {
 			prefix = { "(" },
 			typer = false,
 			raw_transform = function(prefix, it)
-				return "LOOC: " .. it
+				return "<ooc>LOOC: " .. it .. "</ooc>"
 			end
 		}
 	}
 end)()
+
+local RUNECHAT_FORMATTING_TAGS = {
+	cr = function(comp)
+		comp.color = "#FF0000"
+		return comp
+	end,
+	cg = function(comp)
+		comp.color = "#00FF00"
+		return comp
+	end,
+	cb = function(comp)
+		comp.color = "#0000FF"
+		return comp
+	end,
+
+	b = function(comp)
+		comp.bold = true
+		return comp
+	end,
+	i = function(comp)
+		comp.italic = true
+		return comp
+	end,
+	["!b"] = function(comp)
+		comp.bold = false
+		return comp
+	end,
+	["!i"] = function(comp)
+		comp.bold = false
+		return comp
+	end,
+
+	charspeak = function(comp)
+		comp.color = "#288210"
+		return comp
+	end,
+	ooc = function(comp)
+		comp.color = "#34E8EB"
+		return comp
+	end
+}
 
 -- the billboarded root part
 local RUNECHAT_ROOT = CONF_RUNECHAT_ANCHOR:newPart("Runechat Root")
@@ -227,6 +270,9 @@ local function parse_init(text)
 		current_line = {},
 		-- the width of the current line
 		current_line_width = 0,
+
+		-- the formatting tag stack
+		tag_stack = {}
 	}
 end
 
@@ -337,10 +383,22 @@ local function parse_next(state)
 	if true then
 		local next = parse_token(state.text, state.pos)
 		if next.type == 0 then
-			table.insert(state.current_word, { text = next.value })
+			local comp = { text = next.value, color = nil, bold = nil, italic = nil }
+			for i = 1, #state.tag_stack do
+				comp = RUNECHAT_FORMATTING_TAGS[state.tag_stack[i]](comp)
+			end
+
+			table.insert(state.current_word, comp)
 			state.current_word_width = state.current_word_width + 1
 		else
-			print("encountered formatting token", next)
+			if not next.closing then
+				if RUNECHAT_FORMATTING_TAGS[next.value] ~= nil then
+					table.insert(state.tag_stack, next.value)
+				end
+			elseif state.tag_stack[#state.tag_stack] == next.value then
+				table.remove(state.tag_stack, #state.tag_stack)
+			end
+
 			state.pos = next.pos - 1
 		end
 	end
