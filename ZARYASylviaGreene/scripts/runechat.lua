@@ -254,6 +254,9 @@ end
 -- returns a parser state data structure. just look at the thing :sobs:
 local function parse_init(text)
 	return {
+		-- should the parser insert newlines at the end of a line
+		break_lines = true,
+
 		-- the text currently being parsed
 		text = text,
 		-- the current position of the next character
@@ -350,7 +353,7 @@ local function parse_next(state)
 	end
 
 	-- retry with new line if we run out of space
-	if state.current_line_width >= CONF_RUNECHAT_LINE_WIDTH and state.current_word_width ~= 0 then
+	if state.break_lines and state.current_line_width >= CONF_RUNECHAT_LINE_WIDTH and state.current_word_width ~= 0 then
 		table.insert(state.current_line, { text = "\n" })
 		table.insert(state.lines, state.current_line)
 		state.current_line = {}
@@ -497,7 +500,20 @@ function events.chat_send_message(message)
 	-- dont broadcast message if subtle
 	if subtle then return nil end
 
-    return message
+	-- theres no such thing as wasting host resources
+	local parser = parse_init(message)
+	parser.break_lines = false
+	while not parse_next(parser) do	end
+	local result = parse_get(parser)
+	local buffer = ""
+	for i = 1, #result do
+		for j = 1, #result[i] do
+			buffer = buffer .. result[i][j].text
+		end
+	end
+	print(buffer)
+
+    return buffer
 end
 
 -- a tick has passed
